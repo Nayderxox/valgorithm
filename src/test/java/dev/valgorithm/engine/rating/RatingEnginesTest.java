@@ -48,6 +48,12 @@ class RatingEnginesTest {
         double blowoutWin = mov.updateRating(1500.0, 1500.0, 1.0, 10);
         assertTrue(blowoutWin > closeWin);
         assertTrue(plain.updateRating(1500.0, 1500.0, 0.0, 5) < 1500.0);
+
+        // Extreme underdog upset (-3000 rating gap) must remain finite & strictly positive gain
+        double extremeUpset = mov.updateRating(500.0, 3500.0, 1.0, 13);
+        assertTrue(Double.isFinite(extremeUpset) && extremeUpset > 500.0,
+            "Extreme underdog MOV update must stay finite and positive, got " + extremeUpset);
+
         assertThrows(IllegalArgumentException.class, () -> new EloRatingEngine(0.0, false));
         assertThrows(IllegalArgumentException.class, () -> new Glicko2RatingEngine(0.0));
     }

@@ -1,5 +1,6 @@
 package dev.valgorithm.api;
 
+import dev.valgorithm.domain.GameTitle;
 import dev.valgorithm.domain.RatingSnapshotRecord;
 import dev.valgorithm.engine.economy.EconomyDpOptimiser;
 import dev.valgorithm.engine.economy.NashEconomySolver;
@@ -106,13 +107,19 @@ public class ValgorithmController {
     }
 
     @GetMapping("/tilt/analysis")
-    public TiltAnalysisEngine.TiltReport tiltAnalysis(@RequestParam String handle) {
-        return service.analyseTilt(handle);
+    public TiltAnalysisEngine.TiltReport tiltAnalysis(
+        @RequestParam String handle,
+        @RequestParam(required = false) GameTitle game
+    ) {
+        return service.analyseTilt(handle, game);
     }
 
     @GetMapping("/tilt/hawkes")
-    public HawkesTiltModel.HawkesTiltReport hawkesTiltAnalysis(@RequestParam String handle) {
-        return service.analyseHawkesTilt(handle);
+    public HawkesTiltModel.HawkesTiltReport hawkesTiltAnalysis(
+        @RequestParam String handle,
+        @RequestParam(required = false) GameTitle game
+    ) {
+        return service.analyseHawkesTilt(handle, game);
     }
 
     @PostMapping("/backtest/run")

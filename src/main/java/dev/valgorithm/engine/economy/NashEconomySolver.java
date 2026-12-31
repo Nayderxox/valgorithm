@@ -248,13 +248,14 @@ public final class NashEconomySolver {
         };
     }
 
-    private record StageEquilibrium(double value, double[] mixA, double[] mixB, double exploitabilityGap) {
+    record StageEquilibrium(double value, double[] mixA, double[] mixB, double exploitabilityGap) {
     }
 
     /**
-     * Regret Matching (Hart &amp; Mas-Colell 2000) for a small 2-player zero-sum matrix game.
+     * Exact pure saddle-point fast path followed by CFR+/Regret Matching (Hart &amp; Mas-Colell 2000)
+     * for non-saddle 2-player zero-sum matrix games.
      */
-    private static StageEquilibrium solveZeroSumMatrix(
+    static StageEquilibrium solveZeroSumMatrix(
         double[][] payoff,
         boolean[] validA,
         boolean[] validB,
@@ -265,6 +266,45 @@ public final class NashEconomySolver {
         int[] idxB = activeIndices(validB);
         int m = idxA.length;
         int n = idxB.length;
+
+        // O(m * n) pure saddle-point fast path: exact 0.0 exploitability in nanoseconds
+        double maximin = Double.NEGATIVE_INFINITY;
+        int saddleRow = 0;
+        for (int i = 0; i < m; i++) {
+            double rowMin = Double.POSITIVE_INFINITY;
+            for (int j = 0; j < n; j++) {
+                double cell = payoff[idxA[i]][idxB[j]];
+                if (cell < rowMin) {
+                    rowMin = cell;
+                }
+            }
+            if (rowMin > maximin) {
+                maximin = rowMin;
+                saddleRow = i;
+            }
+        }
+        double minimax = Double.POSITIVE_INFINITY;
+        int saddleCol = 0;
+        for (int j = 0; j < n; j++) {
+            double colMax = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < m; i++) {
+                double cell = payoff[idxA[i]][idxB[j]];
+                if (cell > colMax) {
+                    colMax = cell;
+                }
+            }
+            if (colMax < minimax) {
+                minimax = colMax;
+                saddleCol = j;
+            }
+        }
+        if (Math.abs(minimax - maximin) <= 1e-12) {
+            double[] fullA = new double[k];
+            double[] fullB = new double[k];
+            fullA[idxA[saddleRow]] = 1.0;
+            fullB[idxB[saddleCol]] = 1.0;
+            return new StageEquilibrium(maximin, fullA, fullB, 0.0);
+        }
 
         double[] regretA = new double[m];
         double[] regretB = new double[n];

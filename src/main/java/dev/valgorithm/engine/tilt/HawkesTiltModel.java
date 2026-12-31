@@ -50,6 +50,22 @@ public final class HawkesTiltModel implements TiltModel {
             double hTerm = Math.min(0.0, hawkesWeight) * Math.min(5.0, hawkesIntensity);
             return Math.max(-1.2, sTerm + hTerm);
         }
+
+        /**
+         * Mean-centered tilt adjustment around the player's strictly causal running baseline
+         * ({@code meanStreak}, {@code meanHawkes}) so stacking on top of a marginal skill rating
+         * (Glicko-2) preserves probability calibration (zero average shift).
+         */
+        public double centeredTiltLogitAdjustment(
+            int priorLossStreak,
+            double meanStreak,
+            double hawkesIntensity,
+            double meanHawkes
+        ) {
+            double sTerm = Math.min(0.0, streakWeight) * (Math.min(5, priorLossStreak) - meanStreak);
+            double hTerm = Math.min(0.0, hawkesWeight) * (Math.min(5.0, hawkesIntensity) - meanHawkes);
+            return Math.max(-1.0, Math.min(0.6, sTerm + hTerm));
+        }
     }
 
     public record HawkesTiltReport(

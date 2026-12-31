@@ -8,7 +8,11 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -21,7 +25,11 @@ jobs:
           node-version: '22'
       - name: Maven verify (Enforcer, -Werror, Checkstyle, SpotBugs, JaCoCo, JUnit)
         run: mvn -B clean verify
+      - name: Run reproducible CLI benchmark smoke check
+        shell: bash
+        run: java -jar target/valgorithm.jar --valgorithm.bench=true --spring.main.web-application-type=none
       - name: Check vanilla frontend JS syntax
+        shell: bash
         run: |
           if [ -d src/main/resources/static ]; then
             for f in src/main/resources/static/*.js; do

@@ -104,4 +104,28 @@ class CsvParsersTest {
         assertTrue(new R6TrackerCsvParser("when,map\n", ANCHOR).load("P").isEmpty());
         assertTrue(new ValorantTrackerCsvParser("", ANCHOR).load("P").isEmpty());
     }
+
+    @Test
+    void relativeTimeParserSupportsAllUnitsAndBundledRealDatasetsParseCleanly() throws IOException {
+        assertEquals(ANCHOR.minusSeconds(5), RelativeTimeParser.parse("just now", ANCHOR, 5));
+        assertEquals(ANCHOR.minusSeconds(45), RelativeTimeParser.parse("45s ago", ANCHOR, 0));
+        assertEquals(ANCHOR.minusSeconds(365L * 86400L), RelativeTimeParser.parse("1yr ago", ANCHOR, 0));
+        assertEquals(
+            Instant.parse("2026-10-01T12:00:00Z"),
+            RelativeTimeParser.parse("2026-10-01T12:00:00Z", ANCHOR, 0)
+        );
+
+        Path r6Real = Path.of("src", "main", "resources", "samples", "r6_ranked_267.csv");
+        Path valReal = Path.of("src", "main", "resources", "samples", "valorant_swiftplay_125.csv");
+        List<MatchRecord> r6Matches = new R6TrackerCsvParser(r6Real, ANCHOR).load("RealR6");
+        List<MatchRecord> valMatches = new ValorantTrackerCsvParser(valReal, ANCHOR).load("RealVal");
+        assertEquals(267, r6Matches.size());
+        assertEquals(125, valMatches.size());
+        for (int i = 1; i < r6Matches.size(); i++) {
+            assertFalse(r6Matches.get(i).playedAt().isBefore(r6Matches.get(i - 1).playedAt()));
+        }
+        for (int i = 1; i < valMatches.size(); i++) {
+            assertFalse(valMatches.get(i).playedAt().isBefore(valMatches.get(i - 1).playedAt()));
+        }
+    }
 }

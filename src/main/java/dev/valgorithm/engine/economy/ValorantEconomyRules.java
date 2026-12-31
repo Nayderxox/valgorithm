@@ -34,9 +34,13 @@ public final class ValorantEconomyRules {
         return Math.min(CREDIT_CAP, remaining + income + bonus);
     }
 
+    /**
+     * Valorant consecutive loss-bonus tier transition: a round win resets the streak back to
+     * tier {@code 0} (1900 credits on the next loss), while a loss increments up to tier {@code 2} (2900).
+     */
     public static int nextLossTier(int lossTierBefore, boolean won) {
         if (won) {
-            return Math.max(0, lossTierBefore - 1);
+            return 0;
         }
         return Math.min(MAX_LOSS_TIER, lossTierBefore + 1);
     }

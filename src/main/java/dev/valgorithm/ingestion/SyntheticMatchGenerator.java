@@ -49,20 +49,47 @@ public final class SyntheticMatchGenerator {
         List<String> maps = game == GameTitle.VALORANT ? VALORANT_MAPS : R6_MAPS;
 
         int priorLossStreak = 0;
+        double hawkesState = 0.0;
+        double decaySeconds = 3.0 * 3600.0;
         int currentRp = 1500;
-        double latentSkill = 0.20;
+        double latentSkill = 0.16;
+
+        // Realistic player-specific map pool affinities (deterministic per seed)
+        double[] mapBiases = new double[maps.size()];
+        for (int m = 0; m < maps.size(); m++) {
+            mapBiases[m] = (rng.nextDouble() - 0.5) * 0.44;
+        }
+
+        Instant cursorTime = startTime;
+        int sessionRemaining = 2 + rng.nextInt(4);
 
         for (int i = 0; i < matchCount; i++) {
-            // Smooth random-walk drift in latent skill so ratings track form over time.
-            latentSkill = clamp(latentSkill + (rng.nextDouble() - 0.5) * 0.08, -0.60, 0.80);
-            String map = maps.get(rng.nextInt(maps.size()));
-            String agent = game == GameTitle.VALORANT ? AGENTS.get(rng.nextInt(AGENTS.size())) : null;
-            Instant playedAt = startTime.plusSeconds(i * 2700L);
+            if (i > 0) {
+                long gapSec;
+                if (sessionRemaining > 0) {
+                    gapSec = 2200L + rng.nextLong(900L); // 37..52 min intra-session gap
+                    sessionRemaining--;
+                } else {
+                    gapSec = (14L + rng.nextLong(22L)) * 3600L; // 14..36 hour overnight/multi-day break
+                    sessionRemaining = 2 + rng.nextInt(4);
+                }
+                cursorTime = cursorTime.plusSeconds(gapSec);
+                hawkesState *= Math.exp(-gapSec / decaySeconds);
+            }
 
-            // Planted tilt: each consecutive prior loss lowers logit(p_round)
-            double effectiveTilt = Math.min(priorLossStreak, 5) * plantedTiltPenaltyPerLoss;
-            double oppSkill = rng.nextDouble(-0.50, 0.50);
-            double roundAdvantageLogit = latentSkill - oppSkill - effectiveTilt;
+            // Smooth random-walk drift in latent skill so ratings track form over time.
+            latentSkill = clamp(latentSkill + (rng.nextDouble() - 0.5) * 0.07, -0.55, 0.75);
+            int mapIdx = rng.nextInt(maps.size());
+            String map = maps.get(mapIdx);
+            String agent = game == GameTitle.VALORANT ? AGENTS.get(rng.nextInt(AGENTS.size())) : null;
+            Instant playedAt = cursorTime;
+
+            // Planted behavioural tilt: acute intra-session Hawkes loss excitation + mild streak overhang
+            double effectiveTilt = plantedTiltPenaltyPerLoss
+                * (0.75 * Math.min(4.0, hawkesState) + 0.25 * Math.min(priorLossStreak, 4));
+            // Realistic SBMM matchmaking noise around current skill tier
+            double oppSkill = rng.nextDouble(-0.22, 0.22);
+            double roundAdvantageLogit = latentSkill + mapBiases[mapIdx] - oppSkill - effectiveTilt;
 
             List<RoundRecord> rounds = game == GameTitle.VALORANT
                 ? simulateValorantRounds(rng, roundAdvantageLogit)
@@ -137,7 +164,13 @@ public final class SyntheticMatchGenerator {
                 rounds
             ));
 
-            priorLossStreak = won ? 0 : priorLossStreak + 1;
+            if (won) {
+                priorLossStreak = 0;
+                hawkesState *= 0.35;
+            } else {
+                priorLossStreak++;
+                hawkesState += 1.0;
+            }
         }
         return matches;
     }
@@ -176,7 +209,7 @@ public final class SyntheticMatchGenerator {
             if (won) {
                 scoreA++;
                 credits = Math.min(9000, credits + 3000 + (planted ? 300 : 0));
-                lossTier = Math.max(0, lossTier - 1);
+                lossTier = 0;
             } else {
                 scoreB++;
                 int lossBonus = 1900 + lossTier * 500;
@@ -198,7 +231,14 @@ public final class SyntheticMatchGenerator {
         int scoreB = 0;
         int roundNum = 1;
         while (!isR6Finished(scoreA, scoreB)) {
-            Side side = roundNum <= 3 ? Side.ATTACK : Side.DEFENSE;
+            Side side;
+            if (roundNum <= 3) {
+                side = Side.ATTACK;
+            } else if (roundNum <= 6) {
+                side = Side.DEFENSE;
+            } else {
+                side = (roundNum & 1) == 1 ? Side.ATTACK : Side.DEFENSE;
+            }
             double sideBias = side == Side.DEFENSE ? 0.14 : -0.14;
             boolean won = rng.nextDouble() < sigmoid(skillLogit + sideBias);
             if (won) {

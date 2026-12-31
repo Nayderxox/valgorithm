@@ -3,7 +3,9 @@ package dev.valgorithm.engine.tilt;
 import dev.valgorithm.domain.MatchRecord;
 import java.util.List;
 
-// L7-HOOK: HIERARCHICAL_TILT
+/**
+ * Strategy interface for causal behavioural tilt analysis over chronological match histories.
+ */
 public interface TiltModel {
     TiltAnalysisEngine.TiltReport analyse(List<MatchRecord> chronologicalMatches);
 }

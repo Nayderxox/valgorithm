@@ -2,7 +2,9 @@ package dev.valgorithm.engine.economy;
 
 import dev.valgorithm.domain.EconomyAction;
 
-// L7-HOOK: NASH_ECONOMY_DP
+/**
+ * Strategy interface supplying expected opponent loadout quality for half-horizon economy DP.
+ */
 public interface OpponentEconomyPolicy {
     double expectedOpponentLoadout(int remainingRoundsInHalf, EconomyAction ourAction);
 }

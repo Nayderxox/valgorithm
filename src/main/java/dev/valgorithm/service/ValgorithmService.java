@@ -149,7 +149,13 @@ public class ValgorithmService {
     }
 
     public TiltAnalysisEngine.TiltReport analyseTilt(String handle) {
-        List<MatchRecord> matches = repository.findMatchesForPlayer(handle);
+        return analyseTilt(handle, null);
+    }
+
+    public TiltAnalysisEngine.TiltReport analyseTilt(String handle, GameTitle game) {
+        List<MatchRecord> matches = game == null
+            ? repository.findMatchesForPlayer(handle)
+            : repository.findMatchesForPlayer(handle, game);
         if (matches.isEmpty()) {
             throw new IllegalArgumentException("No matches found for player: " + handle);
         }
@@ -157,7 +163,13 @@ public class ValgorithmService {
     }
 
     public HawkesTiltModel.HawkesTiltReport analyseHawkesTilt(String handle) {
-        List<MatchRecord> matches = repository.findMatchesForPlayer(handle);
+        return analyseHawkesTilt(handle, null);
+    }
+
+    public HawkesTiltModel.HawkesTiltReport analyseHawkesTilt(String handle, GameTitle game) {
+        List<MatchRecord> matches = game == null
+            ? repository.findMatchesForPlayer(handle)
+            : repository.findMatchesForPlayer(handle, game);
         if (matches.isEmpty()) {
             throw new IllegalArgumentException("No matches found for player: " + handle);
         }

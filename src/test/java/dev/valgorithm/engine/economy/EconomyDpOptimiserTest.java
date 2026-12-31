@@ -17,7 +17,8 @@ class EconomyDpOptimiserTest {
         assertEquals(2900, ValorantEconomyRules.lossReward(2));
         assertEquals(9000, ValorantEconomyRules.nextCredits(8500, EconomyAction.ECO, true, 0, true));
         assertEquals(2, ValorantEconomyRules.nextLossTier(1, false));
-        assertEquals(1, ValorantEconomyRules.nextLossTier(2, true));
+        // Valorant resets consecutive loss bonus to tier 0 on any round win
+        assertEquals(0, ValorantEconomyRules.nextLossTier(2, true));
     }
 
     @Test
@@ -62,10 +63,27 @@ class EconomyDpOptimiserTest {
         assertTrue(eq.equilibriumWinRate() > 0.0 && eq.equilibriumWinRate() < 1.0);
         assertTrue(eq.exploitabilityGap() < 0.02,
             "Nash exploitability gap too high: " + eq.exploitabilityGap());
+        assertTrue(eq.computeMicros() < 40_000L,
+            "Saddle-point fast path should keep Nash latency < 40ms, got " + eq.computeMicros() + "us");
         double sumA = eq.teamAMixedStrategy().values().stream().mapToDouble(Double::doubleValue).sum();
         double sumB = eq.teamBMixedStrategy().values().stream().mapToDouble(Double::doubleValue).sum();
         assertEquals(1.0, sumA, 0.01);
         assertEquals(1.0, sumB, 0.01);
+
+        // Verify CFR+/Regret Matching on a true non-saddle mixed-strategy game (Matching Pennies)
+        double[][] matchingPennies = {
+            {1.0, -1.0},
+            {-1.0, 1.0}
+        };
+        boolean[] both = {true, true};
+        NashEconomySolver.StageEquilibrium mixed = NashEconomySolver.solveZeroSumMatrix(
+            matchingPennies, both, both, 200
+        );
+        assertEquals(0.0, mixed.value(), 0.03);
+        assertEquals(0.5, mixed.mixA()[0], 0.03);
+        assertEquals(0.5, mixed.mixB()[0], 0.03);
+        assertTrue(mixed.exploitabilityGap() < 0.04,
+            "Matching Pennies exploitability too high: " + mixed.exploitabilityGap());
 
         // Final round of half with 4500 credits -> FULL_BUY dominates
         NashEconomySolver.NashRecommendation lastRound = solver.solve(4500, 0, 4500, 0, 1, Side.ATTACK, 0.0);

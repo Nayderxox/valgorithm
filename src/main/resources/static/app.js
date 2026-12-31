@@ -391,7 +391,7 @@ document.getElementById("btn-backtest").addEventListener("click", async () => {
           <td>${r.calibration.logLoss.toFixed(4)}</td>
           <td>${r.calibration.ece10Bin.toFixed(4)}</td>
           <td style="color:${r.roi >= 0 ? "#22c55e" : "#ef4444"}">${(r.roi * 100).toFixed(2)}%</td>
-          <td>${r.sharpeRatio.toFixed(2)}</td>
+          <td>${r.sharpeRatio.toFixed(3)}</td>
           <td>${(r.maxDrawdown * 100).toFixed(2)}%</td>
         </tr>`
       )

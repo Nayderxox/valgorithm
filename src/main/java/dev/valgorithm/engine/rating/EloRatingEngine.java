@@ -25,7 +25,8 @@ public final class EloRatingEngine {
         double movMultiplier = 1.0;
         if (marginOfVictoryEnabled && roundMargin > 0) {
             double winnerMinusLoser = scoreA >= 0.5 ? (ratingA - ratingB) : (ratingB - ratingA);
-            movMultiplier = Math.log(roundMargin + 1.0) * (2.2 / ((winnerMinusLoser * 0.001) + 2.2));
+            double denom = Math.max(0.5, (winnerMinusLoser * 0.001) + 2.2);
+            movMultiplier = Math.log(roundMargin + 1.0) * (2.2 / denom);
         }
         return ratingA + kFactor * movMultiplier * (scoreA - expected);
     }

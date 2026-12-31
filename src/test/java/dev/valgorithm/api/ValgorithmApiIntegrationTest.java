@@ -5,6 +5,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -48,6 +49,9 @@ class ValgorithmApiIntegrationTest {
     void fullApiLifecycleAndRfc7807ErrorHandling() throws Exception {
         mockMvc.perform(get("/api/v1/health"))
             .andExpect(status().isOk())
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("X-Frame-Options", "DENY"))
+            .andExpect(header().exists("Content-Security-Policy"))
             .andExpect(jsonPath("$.status", is("UP")));
 
         String seedBody = objectMapper.writeValueAsString(Map.of(
@@ -183,5 +187,21 @@ class ValgorithmApiIntegrationTest {
         mockMvc.perform(get("/api/v1/tilt/analysis").param("handle", "GhostPlayer"))
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.title", is("Not Found")));
+
+        // Game-scoped Hawkes tilt endpoint
+        mockMvc.perform(get("/api/v1/tilt/hawkes").param("handle", "E2EVal").param("game", "VALORANT"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.hawkesCoefficients.converged", is(true)));
+
+        // RFC 7807 ProblemDetail for malformed JSON payload & invalid enum parameter
+        mockMvc.perform(post("/api/v1/pricing/live")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{bad-json"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.title", is("Malformed Payload")));
+
+        mockMvc.perform(get("/api/v1/tilt/hawkes").param("handle", "E2EVal").param("game", "INVALID_GAME"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.title", is("Invalid Query Parameter")));
     }
 }
