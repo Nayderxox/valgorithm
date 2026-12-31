@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FindBugsFilter>
+    <!-- Spring constructor-injected @Service, @Repository, and @RestController beans -->
+    <Match>
+        <Or>
+            <Package name="dev.valgorithm.api"/>
+            <Package name="dev.valgorithm.persistence"/>
+            <Package name="dev.valgorithm.service"/>
+        </Or>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+</FindBugsFilter>

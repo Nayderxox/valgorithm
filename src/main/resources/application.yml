@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: valgorithm
+  datasource:
+    url: jdbc:sqlite:./data/valgorithm.db
+    driver-class-name: org.sqlite.Driver
+    hikari:
+      maximum-pool-size: 1
+      connection-init-sql: PRAGMA foreign_keys = ON;
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+valgorithm:
+  seed: false
+  seed-matches: 160
+  seed-key: 20261231

@@ -1,0 +1,17 @@
+# Build outputs
+target/
+*.jar
+*.war
+
+# Local SQLite database
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

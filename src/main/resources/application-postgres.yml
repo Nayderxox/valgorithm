@@ -1,0 +1,11 @@
+spring:
+  datasource:
+    url: ${VALGORITHM_PG_URL:jdbc:postgresql://localhost:5432/valgorithm}
+    username: ${VALGORITHM_PG_USER:valgorithm}
+    password: ${VALGORITHM_PG_PASSWORD:valgorithm}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
