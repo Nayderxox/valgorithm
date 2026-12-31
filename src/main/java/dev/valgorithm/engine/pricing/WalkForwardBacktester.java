@@ -1,10 +1,14 @@
 package dev.valgorithm.engine.pricing;
 
+import dev.valgorithm.domain.GameTitle;
+import dev.valgorithm.domain.MatchMode;
 import dev.valgorithm.domain.MatchRecord;
 import dev.valgorithm.domain.MatchResult;
 import dev.valgorithm.engine.markov.MatchMarkovEngine;
 import dev.valgorithm.engine.rating.EloRatingEngine;
 import dev.valgorithm.engine.rating.Glicko2RatingEngine;
+import dev.valgorithm.engine.tilt.LogisticRegressionIrls;
+import dev.valgorithm.engine.tilt.TiltFeatureExtractor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.SplittableRandom;
@@ -59,6 +63,7 @@ public final class WalkForwardBacktester {
     private final MatchMarkovEngine matchMarkov;
     private final SimulatedOddsModel oddsModel;
     private final KellySizer kellySizer;
+    private final LogisticRegressionIrls tiltIrls;
 
     public WalkForwardBacktester(
         EloRatingEngine eloEngine,
@@ -72,6 +77,7 @@ public final class WalkForwardBacktester {
         this.matchMarkov = matchMarkov;
         this.oddsModel = oddsModel;
         this.kellySizer = kellySizer;
+        this.tiltIrls = new LogisticRegressionIrls(2.0, 50, 1e-6);
     }
 
     public WalkForwardBacktester() {
@@ -95,6 +101,10 @@ public final class WalkForwardBacktester {
         double prevElo = 1500.0;
         Glicko2RatingEngine.RatingState glicko = new Glicko2RatingEngine.RatingState(1500.0, 200.0, 0.06);
         int priorLossStreak = 0;
+        double rollingKdSum = 0.0;
+        int rollingKdCount = 0;
+        double emaWinRate = 0.5;
+        List<TiltFeatureExtractor.MatchFeature> pastFeatures = new ArrayList<>();
 
         double bankroll = startingBankroll;
         List<Double> preds = new ArrayList<>();
@@ -111,10 +121,31 @@ public final class WalkForwardBacktester {
             double rawEloProb = eloEngine.expectedScore(elo, 1500.0);
             double laggedEloProb = eloEngine.expectedScore(prevElo, 1500.0);
             double glickoBase = glickoEngine.expectedScore(glicko, 1500.0, 120.0);
-            double tiltPenalty = Math.min(4, priorLossStreak) * 0.04;
-            double pRound = clampProb(glickoBase - tiltPenalty);
+
+            // Causal online IRLS tilt estimation strictly from prior matches 0 .. t-1.
+            double causalStreakLogitWeight = 0.0;
+            if (pastFeatures.size() >= 20) {
+                LogisticRegressionIrls.Coefficients coef = tiltIrls.fit(pastFeatures);
+                if (coef.converged()) {
+                    // Half-normal prior: tilt cannot magically boost win odds; clamp to [-0.45, 0.0].
+                    double shrink = Math.min(1.0, pastFeatures.size() / 60.0);
+                    causalStreakLogitWeight = shrink * Math.max(-0.45, Math.min(0.0, coef.streakWeight()));
+                }
+            }
+
+            // Properly invert Glicko-2 match win probability -> per-round win probability for actual format,
+            // then apply the causal tilt adjustment cleanly in match-calibrated log-odds space.
+            MatchMarkovEngine.Format format = resolveFormat(match);
+            double baseRoundProb = matchMarkov.invertMatchProbToRoundProb(format, glickoBase);
+            double tiltMatchLogit = logit(glickoBase) + causalStreakLogitWeight * Math.min(4, priorLossStreak);
+            double tiltTargetMatch = sigmoid(tiltMatchLogit);
+            double tiltRoundProb = clampProb(
+                priorLossStreak == 0
+                    ? baseRoundProb
+                    : matchMarkov.invertMatchProbToRoundProb(format, tiltTargetMatch)
+            );
             double glickoMarkovProb = matchMarkov.matchWinProbability(
-                MatchMarkovEngine.Format.VALORANT_COMP, 0, 0, pRound, pRound, true
+                format, 0, 0, tiltRoundProb, tiltRoundProb, true
             );
 
             SimulatedOddsModel.MarketQuote quote = oddsModel.quote(glickoBase, laggedEloProb, rng);
@@ -145,6 +176,15 @@ public final class WalkForwardBacktester {
             }
 
             // Strictly causal state update AFTER prediction & wagering at time t
+            double baselineKd = rollingKdCount == 0 ? 1.0 : rollingKdSum / rollingKdCount;
+            pastFeatures.add(new TiltFeatureExtractor.MatchFeature(
+                match.matchId(),
+                (emaWinRate - 0.5) * 2.0,
+                priorLossStreak,
+                baselineKd - 1.0,
+                won
+            ));
+
             prevElo = elo;
             int margin = (match.roundsFor() != null && match.roundsAgainst() != null)
                 ? Math.abs(match.roundsFor() - match.roundsAgainst())
@@ -155,6 +195,11 @@ public final class WalkForwardBacktester {
                 List.of(new Glicko2RatingEngine.OpponentResult(1500.0, 120.0, won))
             );
             priorLossStreak = won == 1 ? 0 : priorLossStreak + 1;
+            if (match.stats().kdRatio() != null) {
+                rollingKdSum += match.stats().kdRatio();
+                rollingKdCount++;
+            }
+            emaWinRate = 0.85 * emaWinRate + 0.15 * won;
         }
 
         CalibrationMetrics.CalibrationReport cal = preds.isEmpty()
@@ -167,7 +212,31 @@ public final class WalkForwardBacktester {
         );
     }
 
+    private static MatchMarkovEngine.Format resolveFormat(MatchRecord match) {
+        if (match.game() == GameTitle.R6_SIEGE) {
+            return MatchMarkovEngine.Format.R6_RANKED;
+        }
+        if (match.mode() == MatchMode.SWIFTPLAY) {
+            return MatchMarkovEngine.Format.VALORANT_SWIFTPLAY;
+        }
+        return MatchMarkovEngine.Format.VALORANT_COMP;
+    }
+
+    private static double logit(double p) {
+        double c = clampProb(p);
+        return Math.log(c / (1.0 - c));
+    }
+
+    private static double sigmoid(double z) {
+        if (z >= 0.0) {
+            double e = Math.exp(-z);
+            return 1.0 / (1.0 + e);
+        }
+        double e = Math.exp(z);
+        return e / (1.0 + e);
+    }
+
     private static double clampProb(double p) {
-        return Math.max(0.05, Math.min(0.95, p));
+        return Math.max(0.02, Math.min(0.98, p));
     }
 }

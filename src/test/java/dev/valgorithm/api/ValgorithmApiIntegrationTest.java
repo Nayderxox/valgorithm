@@ -68,18 +68,36 @@ class ValgorithmApiIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$", hasSize(160)));
 
-        String priceBody = objectMapper.writeValueAsString(new ApiDtos.LivePricingRequest(
+        String price5v1Body = objectMapper.writeValueAsString(new ApiDtos.LivePricingRequest(
             dev.valgorithm.engine.markov.MatchMarkovEngine.Format.VALORANT_COMP,
-            6, 5, 5, 4, false,
+            11, 11, 5, 1, true,
             dev.valgorithm.domain.Side.ATTACK,
-            0.2, 0.5, 0.5, 0.0
+            0.0, 0.5, 0.5, 0.0
         ));
-        mockMvc.perform(post("/api/v1/pricing/live")
+        String price1v5Body = objectMapper.writeValueAsString(new ApiDtos.LivePricingRequest(
+            dev.valgorithm.engine.markov.MatchMarkovEngine.Format.VALORANT_COMP,
+            11, 11, 1, 5, false,
+            dev.valgorithm.domain.Side.ATTACK,
+            0.0, 0.5, 0.5, 0.0
+        ));
+        String resp5v1 = mockMvc.perform(post("/api/v1/pricing/live")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(priceBody))
+                .content(price5v1Body))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.matchWinProb", greaterThan(0.0)))
-            .andExpect(jsonPath("$.fairDecimalOdds", greaterThan(1.0)));
+            .andExpect(jsonPath("$.matchWinProb", greaterThan(0.5)))
+            .andExpect(jsonPath("$.fairDecimalOdds", greaterThan(1.0)))
+            .andReturn().getResponse().getContentAsString();
+        String resp1v5 = mockMvc.perform(post("/api/v1/pricing/live")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(price1v5Body))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        double pMatch5v1 = objectMapper.readTree(resp5v1).get("matchWinProb").asDouble();
+        double pMatch1v5 = objectMapper.readTree(resp1v5).get("matchWinProb").asDouble();
+        org.junit.jupiter.api.Assertions.assertTrue(
+            pMatch5v1 > pMatch1v5 + 0.15,
+            "Live match probability must respond strongly to live round state (5v1=" + pMatch5v1 + ", 1v5=" + pMatch1v5 + ")"
+        );
 
         String econBody = objectMapper.writeValueAsString(Map.of(
             "credits", 3200,

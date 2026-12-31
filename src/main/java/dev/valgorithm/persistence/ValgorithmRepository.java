@@ -100,15 +100,16 @@ public class ValgorithmRepository {
         jdbc.sql("""
             INSERT INTO players (handle, game, region, created_at)
             VALUES (:handle, :game, 'EU', :createdAt)
-            ON CONFLICT(handle) DO NOTHING
+            ON CONFLICT(handle, game) DO NOTHING
             """)
             .param("handle", handle)
             .param("game", game.name())
             .param("createdAt", createdAt.toString())
             .update();
 
-        return jdbc.sql("SELECT player_id FROM players WHERE handle = :handle")
+        return jdbc.sql("SELECT player_id FROM players WHERE handle = :handle AND game = :game")
             .param("handle", handle)
+            .param("game", game.name())
             .query(Long.class)
             .single();
     }
@@ -118,7 +119,7 @@ public class ValgorithmRepository {
         int saved = 0;
         for (MatchRecord match : matches) {
             long playerId = ensurePlayer(match.stats().playerHandle(), match.game(), match.playedAt());
-            jdbc.sql("""
+            int matchInserted = jdbc.sql("""
                 INSERT INTO matches (
                     match_id, game, mode, map_name, played_at,
                     rounds_for, rounds_against, is_overtime, source, seed_tag
@@ -198,42 +199,66 @@ public class ValgorithmRepository {
                     .param("won", round.won() ? 1 : 0)
                     .update();
             }
-            saved++;
+            if (matchInserted > 0) {
+                saved++;
+            }
         }
         return saved;
     }
 
     public List<MatchRecord> findMatchesForPlayer(String handle) {
-        return jdbc.sql("""
-            SELECT
-                m.match_id, m.game, m.mode, m.map_name, m.played_at,
-                m.rounds_for, m.rounds_against, m.is_overtime, m.source, m.seed_tag,
-                p.handle, s.result, s.agent, s.placement, s.rp_after, s.rp_delta,
-                s.kills, s.deaths, s.assists, s.kd_ratio, s.dd_delta, s.acs,
-                s.hs_pct, s.trs, s.badges, s.is_dirty
-            FROM matches m
-            JOIN player_match_stats s ON s.match_id = m.match_id
-            JOIN players p ON p.player_id = s.player_id
-            WHERE p.handle = :handle
-            ORDER BY m.played_at ASC, m.match_id ASC
-            """)
-            .param("handle", handle)
+        return findMatchesForPlayer(handle, null);
+    }
+
+    public List<MatchRecord> findMatchesForPlayer(String handle, GameTitle game) {
+        String sql = game == null
+            ? """
+                SELECT
+                    m.match_id, m.game, m.mode, m.map_name, m.played_at,
+                    m.rounds_for, m.rounds_against, m.is_overtime, m.source, m.seed_tag,
+                    p.handle, s.result, s.agent, s.placement, s.rp_after, s.rp_delta,
+                    s.kills, s.deaths, s.assists, s.kd_ratio, s.dd_delta, s.acs,
+                    s.hs_pct, s.trs, s.badges, s.is_dirty
+                FROM matches m
+                JOIN player_match_stats s ON s.match_id = m.match_id
+                JOIN players p ON p.player_id = s.player_id
+                WHERE p.handle = :handle
+                ORDER BY m.played_at ASC, m.match_id ASC
+                """
+            : """
+                SELECT
+                    m.match_id, m.game, m.mode, m.map_name, m.played_at,
+                    m.rounds_for, m.rounds_against, m.is_overtime, m.source, m.seed_tag,
+                    p.handle, s.result, s.agent, s.placement, s.rp_after, s.rp_delta,
+                    s.kills, s.deaths, s.assists, s.kd_ratio, s.dd_delta, s.acs,
+                    s.hs_pct, s.trs, s.badges, s.is_dirty
+                FROM matches m
+                JOIN player_match_stats s ON s.match_id = m.match_id
+                JOIN players p ON p.player_id = s.player_id
+                WHERE p.handle = :handle AND m.game = :game
+                ORDER BY m.played_at ASC, m.match_id ASC
+                """;
+        JdbcClient.StatementSpec spec = jdbc.sql(sql).param("handle", handle);
+        if (game != null) {
+            spec = spec.param("game", game.name());
+        }
+        return spec
             .query((rs, rowNum) -> {
                 PlayerStatsRecord stats = new PlayerStatsRecord(
                     rs.getString("handle"),
                     MatchResult.fromLabel(rs.getString("result")),
                     rs.getString("agent"),
                     rs.getString("placement"),
-                    (Integer) rs.getObject("rp_after"),
-                    (Integer) rs.getObject("rp_delta"),
-                    (Integer) rs.getObject("kills"),
-                    (Integer) rs.getObject("deaths"),
-                    (Integer) rs.getObject("assists"),
-                    (Double) rs.getObject("kd_ratio"),
-                    (Integer) rs.getObject("dd_delta"),
-                    (Integer) rs.getObject("acs"),
-                    (Double) rs.getObject("hs_pct"),
-                    (Double) rs.getObject("trs"),
+                    toNullableInt(rs.getObject("rp_after")),
+                    toNullableInt(rs.getObject("rp_delta")),
+                    toNullableInt(rs.getObject("kills")),
+                    toNullableInt(rs.getObject("deaths")),
+                    toNullableInt(rs.getObject("assists")),
+                    toNullableDouble(rs.getObject("kd_ratio")),
+                    toNullableInt(rs.getObject("dd_delta")),
+                    toNullableInt(rs.getObject("acs")),
+                    toNullableDouble(rs.getObject("hs_pct")),
+                    toNullableDouble(rs.getObject("trs")),
                     rs.getString("badges"),
                     rs.getInt("is_dirty") == 1
                 );
@@ -243,8 +268,8 @@ public class ValgorithmRepository {
                     MatchMode.valueOf(rs.getString("mode")),
                     rs.getString("map_name"),
                     Instant.parse(rs.getString("played_at")),
-                    (Integer) rs.getObject("rounds_for"),
-                    (Integer) rs.getObject("rounds_against"),
+                    toNullableInt(rs.getObject("rounds_for")),
+                    toNullableInt(rs.getObject("rounds_against")),
                     rs.getInt("is_overtime") == 1,
                     rs.getString("source"),
                     rs.getString("seed_tag"),
@@ -282,8 +307,14 @@ public class ValgorithmRepository {
     @Transactional
     public void saveRatingSnapshots(List<RatingSnapshotRecord> snapshots) {
         for (RatingSnapshotRecord snap : snapshots) {
-            Optional<Long> playerId = jdbc.sql("SELECT player_id FROM players WHERE handle = :handle")
+            Optional<Long> playerId = jdbc.sql("""
+                SELECT p.player_id
+                FROM players p
+                JOIN matches m ON m.game = p.game
+                WHERE p.handle = :handle AND m.match_id = :matchId
+                """)
                 .param("handle", snap.handle())
+                .param("matchId", snap.matchId())
                 .query(Long.class)
                 .optional();
             if (playerId.isEmpty()) {
@@ -331,8 +362,8 @@ public class ValgorithmRepository {
                 rs.getString("match_id"),
                 rs.getString("engine"),
                 rs.getDouble("rating"),
-                (Double) rs.getObject("rd"),
-                (Double) rs.getObject("volatility"),
+                toNullableDouble(rs.getObject("rd")),
+                toNullableDouble(rs.getObject("volatility")),
                 rs.getInt("prior_loss_streak"),
                 Instant.parse(rs.getString("recorded_at"))
             ))
@@ -356,8 +387,8 @@ public class ValgorithmRepository {
                 rs.getString("played_at"),
                 rs.getString("result"),
                 rs.getInt("is_win"),
-                (Double) rs.getObject("kd_ratio"),
-                (Double) rs.getObject("rolling_5_kd"),
+                toNullableDouble(rs.getObject("kd_ratio")),
+                toNullableDouble(rs.getObject("rolling_5_kd")),
                 rs.getInt("prior_loss_streak")
             ))
             .list();
@@ -376,7 +407,7 @@ public class ValgorithmRepository {
                 rs.getInt("wins"),
                 rs.getInt("losses"),
                 rs.getDouble("win_rate"),
-                (Double) rs.getObject("avg_kd")
+                toNullableDouble(rs.getObject("avg_kd"))
             ))
             .list();
     }
@@ -397,7 +428,7 @@ public class ValgorithmRepository {
                 rs.getInt("games"),
                 rs.getInt("wins"),
                 rs.getDouble("win_rate"),
-                (Double) rs.getObject("avg_kd")
+                toNullableDouble(rs.getObject("avg_kd"))
             ))
             .list();
     }
@@ -466,5 +497,19 @@ public class ValgorithmRepository {
         return jdbc.sql("SELECT COUNT(*) FROM players")
             .query(Integer.class)
             .single();
+    }
+
+    private static Integer toNullableInt(Object value) {
+        if (value == null) {
+            return null;
+        }
+        return ((Number) value).intValue();
+    }
+
+    private static Double toNullableDouble(Object value) {
+        if (value == null) {
+            return null;
+        }
+        return ((Number) value).doubleValue();
     }
 }

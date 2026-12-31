@@ -74,56 +74,125 @@ public final class EconomyDpOptimiser {
             5, 5, false, skillDiffLogit, Side.DEFENSE, 0.50, 0.50, 0.0
         );
 
-        // dp[r][b][t] = expected value (in match-win units) with r rounds left in half
+        // Exact 4D half-horizon Bellman DP tracking score evolution:
+        // dp[r][w][b][t] = true match win probability in [0, 1] with r rounds left in half,
+        // w rounds already won in this horizon (so score is (scoreA + w, scoreB + (rem - r - w))),
+        // credit bucket b, and loss-bonus tier t.
         int buckets = ValorantEconomyRules.MAX_BUCKET + 1;
         int tiers = ValorantEconomyRules.MAX_LOSS_TIER + 1;
-        double[][][] dp = new double[rem + 1][buckets][tiers];
+        boolean startsOnAttack = matchMarkov.inferStartsOnAttack(
+            MatchMarkovEngine.Format.VALORANT_COMP, scoreA, scoreB, sideA == Side.ATTACK
+        );
+        double[][][][] dp = new double[rem + 1][rem + 1][buckets][tiers];
 
-        // Terminal value at end of half (r = 0)
-        for (int b = 0; b < buckets; b++) {
-            for (int t = 0; t < tiers; t++) {
-                // Anchor to match win probability at half break (or current score shifted by half progress).
-                double terminal = matchMarkov.matchWinProbability(
-                    MatchMarkovEngine.Format.VALORANT_COMP,
-                    Math.min(12, scoreA),
-                    Math.min(12, scoreB),
-                    baseRoundA,
-                    baseRoundD,
-                    sideA == Side.ATTACK
+        // Terminal value at end of half (r = 0): exact MatchMarkovEngine continuation probability.
+        for (int w = 0; w <= rem; w++) {
+            int endA = scoreA + w;
+            int endB = scoreB + (rem - w);
+            double terminal = matchMarkov.matchWinProbability(
+                MatchMarkovEngine.Format.VALORANT_COMP,
+                endA,
+                endB,
+                baseRoundA,
+                baseRoundD,
+                startsOnAttack
+            );
+            for (int b = 0; b < buckets; b++) {
+                for (int t = 0; t < tiers; t++) {
+                    dp[0][w][b][t] = terminal;
+                }
+            }
+        }
+
+        // Precompute pWin[r][actionOrdinal] once (at most 12 * 5 = 60 calls instead of ~20,000).
+        EconomyAction[] allActions = EconomyAction.values();
+        double[][] pWinTable = new double[rem + 1][allActions.length];
+        for (int r = 1; r <= rem; r++) {
+            for (int aIdx = 0; aIdx < allActions.length; aIdx++) {
+                EconomyAction action = allActions[aIdx];
+                double oppLoadout = opponentPolicy.expectedOpponentLoadout(r, action);
+                pWinTable[r][aIdx] = roundMarkov.roundWinProbability(
+                    5, 5, false, skillDiffLogit, sideA, action.baseLoadoutFactor(), oppLoadout, 0.0
                 );
-                // Small carry-over reward for avoiding broke transitions mid-match
-                dp[0][b][t] = terminal;
+            }
+        }
+
+        // Precompute next-bucket and next-tier transitions per (bucket, tier, action)
+        int[][][] nextBucketWin = new int[buckets][tiers][allActions.length];
+        int[][][] nextBucketLoss = new int[buckets][tiers][allActions.length];
+        int[][] nextTierWinTbl = new int[tiers][1];
+        int[][] nextTierLossTbl = new int[tiers][1];
+        boolean attacker = sideA == Side.ATTACK;
+        for (int t = 0; t < tiers; t++) {
+            nextTierWinTbl[t][0] = ValorantEconomyRules.nextLossTier(t, true);
+            nextTierLossTbl[t][0] = ValorantEconomyRules.nextLossTier(t, false);
+            for (int b = 0; b < buckets; b++) {
+                int cred = ValorantEconomyRules.fromBucket(b);
+                for (int aIdx = 0; aIdx < allActions.length; aIdx++) {
+                    EconomyAction action = allActions[aIdx];
+                    nextBucketWin[b][t][aIdx] = ValorantEconomyRules.toBucket(
+                        ValorantEconomyRules.nextCredits(cred, action, true, t, attacker)
+                    );
+                    nextBucketLoss[b][t][aIdx] = ValorantEconomyRules.toBucket(
+                        ValorantEconomyRules.nextCredits(cred, action, false, t, false)
+                    );
+                }
             }
         }
 
         // Backward induction over remaining rounds in half
         for (int r = 1; r <= rem; r++) {
-            boolean mustBuyBest = isMustBuy(r, scoreA, scoreB);
-            for (int b = 0; b < buckets; b++) {
-                int cred = ValorantEconomyRules.fromBucket(b);
-                for (int t = 0; t < tiers; t++) {
-                    List<EconomyAction> candidates = feasibleActions(cred, mustBuyBest);
-                    double bestEv = Double.NEGATIVE_INFINITY;
-                    for (EconomyAction action : candidates) {
-                        double ev = actionValue(dp, r, cred, t, action, sideA, skillDiffLogit, rem);
-                        if (ev > bestEv) {
-                            bestEv = ev;
+            int playedInHorizon = rem - r;
+            for (int w = 0; w <= playedInHorizon; w++) {
+                int curA = scoreA + w;
+                int curB = scoreB + (playedInHorizon - w);
+                if (matchMarkov.isMatchOver(MatchMarkovEngine.Format.VALORANT_COMP, curA, curB)) {
+                    double doneVal = curA > curB ? 1.0 : 0.0;
+                    for (int b = 0; b < buckets; b++) {
+                        for (int t = 0; t < tiers; t++) {
+                            dp[r][w][b][t] = doneVal;
                         }
                     }
-                    dp[r][b][t] = bestEv;
+                    continue;
+                }
+                for (int b = 0; b < buckets; b++) {
+                    int cred = ValorantEconomyRules.fromBucket(b);
+                    for (int t = 0; t < tiers; t++) {
+                        double bestEv = Double.NEGATIVE_INFINITY;
+                        int ntWin = nextTierWinTbl[t][0];
+                        int ntLoss = nextTierLossTbl[t][0];
+                        for (int aIdx = 0; aIdx < allActions.length; aIdx++) {
+                            if (!ValorantEconomyRules.canAfford(cred, allActions[aIdx])) {
+                                continue;
+                            }
+                            double pWin = pWinTable[r][aIdx];
+                            double contWin = dp[r - 1][w + 1][nextBucketWin[b][t][aIdx]][ntWin];
+                            double contLoss = dp[r - 1][w][nextBucketLoss[b][t][aIdx]][ntLoss];
+                            double ev = pWin * contWin + (1.0 - pWin) * contLoss;
+                            if (ev > bestEv) {
+                                bestEv = ev;
+                            }
+                        }
+                        dp[r][w][b][t] = bestEv;
+                    }
                 }
             }
         }
 
-        boolean mustBuyNow = isMustBuy(rem, scoreA, scoreB);
         int startCredits = ValorantEconomyRules.fromBucket(bucket);
-        List<EconomyAction> actions = feasibleActions(startCredits, mustBuyNow);
+        List<EconomyAction> actions = feasibleActions(startCredits);
         Map<EconomyAction, Double> evs = new EnumMap<>(EconomyAction.class);
         EconomyAction bestAction = actions.get(0);
         double bestEv = Double.NEGATIVE_INFINITY;
+        int ntWin = nextTierWinTbl[tier][0];
+        int ntLoss = nextTierLossTbl[tier][0];
 
         for (EconomyAction action : actions) {
-            double ev = actionValue(dp, rem, startCredits, tier, action, sideA, skillDiffLogit, rem);
+            int aIdx = action.ordinal();
+            double pWin = pWinTable[rem][aIdx];
+            double contWin = dp[rem - 1][1][nextBucketWin[bucket][tier][aIdx]][ntWin];
+            double contLoss = dp[rem - 1][0][nextBucketLoss[bucket][tier][aIdx]][ntLoss];
+            double ev = pWin * contWin + (1.0 - pWin) * contLoss;
             evs.put(action, ev);
             if (ev > bestEv) {
                 bestEv = ev;
@@ -135,36 +204,7 @@ public final class EconomyDpOptimiser {
         return new EconomyRecommendation(bestAction, bestEv, evs, micros);
     }
 
-    private double actionValue(
-        double[][][] dp,
-        int r,
-        int credits,
-        int lossTier,
-        EconomyAction action,
-        Side sideA,
-        double skillDiffLogit,
-        int totalHorizon
-    ) {
-        double oppLoadout = opponentPolicy.expectedOpponentLoadout(r, action);
-        double pWin = roundMarkov.roundWinProbability(
-            5, 5, false, skillDiffLogit, sideA, action.baseLoadoutFactor(), oppLoadout, 0.0
-        );
-        int nextCredWin = ValorantEconomyRules.nextCredits(credits, action, true, lossTier, sideA == Side.ATTACK);
-        int nextCredLoss = ValorantEconomyRules.nextCredits(credits, action, false, lossTier, false);
-        int nextTierWin = ValorantEconomyRules.nextLossTier(lossTier, true);
-        int nextTierLoss = ValorantEconomyRules.nextLossTier(lossTier, false);
-
-        double immediateWeight = 1.0 / (totalHorizon + 4.0);
-        double contWin = dp[r - 1][ValorantEconomyRules.toBucket(nextCredWin)][nextTierWin];
-        double contLoss = dp[r - 1][ValorantEconomyRules.toBucket(nextCredLoss)][nextTierLoss];
-        return pWin * (immediateWeight + contWin) + (1.0 - pWin) * contLoss;
-    }
-
-    private static boolean isMustBuy(int remainingRoundsInHalf, int scoreA, int scoreB) {
-        return remainingRoundsInHalf == 1 || scoreA >= 12 || scoreB >= 12;
-    }
-
-    private static List<EconomyAction> feasibleActions(int credits, boolean mustBuyBest) {
+    private static List<EconomyAction> feasibleActions(int credits) {
         List<EconomyAction> affordable = new ArrayList<>(5);
         for (EconomyAction action : EconomyAction.values()) {
             if (ValorantEconomyRules.canAfford(credits, action)) {
@@ -173,17 +213,6 @@ public final class EconomyDpOptimiser {
         }
         if (affordable.isEmpty()) {
             return List.of(EconomyAction.ECO);
-        }
-        if (mustBuyBest) {
-            List<EconomyAction> nonEco = new ArrayList<>();
-            for (EconomyAction action : affordable) {
-                if (action != EconomyAction.ECO) {
-                    nonEco.add(action);
-                }
-            }
-            if (!nonEco.isEmpty()) {
-                return nonEco;
-            }
         }
         return affordable;
     }

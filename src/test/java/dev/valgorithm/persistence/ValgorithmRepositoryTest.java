@@ -31,7 +31,7 @@ class ValgorithmRepositoryTest {
 
         Flyway.configure()
             .dataSource(dataSource)
-            .locations("classpath:db/migration")
+            .locations("classpath:db/migration", "classpath:db/migration-views")
             .load()
             .migrate();
 
@@ -48,6 +48,8 @@ class ValgorithmRepositoryTest {
             match("m5", "Bind", t0.plusSeconds(14400), MatchResult.LOSS, 0.9)
         );
         assertEquals(5, repo.saveMatches(matches));
+        // Idempotent duplicate re-insert must report 0 newly inserted matches
+        assertEquals(0, repo.saveMatches(matches));
         assertEquals(5, repo.countMatches());
         assertEquals(1, repo.countPlayers());
 

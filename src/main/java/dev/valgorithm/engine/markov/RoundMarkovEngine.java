@@ -12,6 +12,7 @@ public final class RoundMarkovEngine {
 
     private static final double BASE_PLANT_PROB_PER_DUEL_ATT_FAVOUR = 0.22;
     private static final double PLANTED_TIME_PRESSURE_BONUS = 0.14;
+    private static final double POST_PLANT_DEFUSE_SUCCESS_PROB = 0.80;
     private static final double SIDE_DEFENSE_BONUS = 0.08;
     private static final double LOADOUT_LOGIT_SCALE = 2.6;
 
@@ -42,15 +43,26 @@ public final class RoundMarkovEngine {
             throw new IllegalArgumentException("Alive counts must be in [0, 5]");
         }
         double pKillA = duelWinProbA(skillDiffLogit, sideA, loadoutA, loadoutB, tiltLogitPenaltyA);
+        // Exact attacker-defender duality post-plant:
+        // Attacker gains PLANTED_TIME_PRESSURE_BONUS * (1 - pKillAtt); defender gets exact complement.
+        double pKillAPlanted = clamp01(
+            sideA == Side.ATTACK
+                ? pKillA + PLANTED_TIME_PRESSURE_BONUS * (1.0 - pKillA)
+                : pKillA * (1.0 - PLANTED_TIME_PRESSURE_BONUS)
+        );
+        double pKillBPlanted = 1.0 - pKillAPlanted;
+
         // dp[a][b][planted] where planted=0 (unplanted), 1 (planted)
         double[][][] dp = new double[6][6][2];
 
         for (int a = 0; a <= 5; a++) {
             for (int b = 0; b <= 5; b++) {
-                // Terminal conditions
+                // Terminal conditions (exact attacker-defender symmetry)
                 if (b == 0 && a > 0) {
                     dp[a][b][0] = 1.0;
-                    dp[a][b][1] = 1.0;
+                    // If A is ATTACK and eliminated all defenders post-plant -> 1.0.
+                    // If A is DEFENSE and eliminated all attackers post-plant -> defuse probability.
+                    dp[a][b][1] = sideA == Side.ATTACK ? 1.0 : POST_PLANT_DEFUSE_SUCCESS_PROB;
                     continue;
                 }
                 if (a == 0) {
@@ -58,31 +70,24 @@ public final class RoundMarkovEngine {
                         dp[a][b][0] = 0.5;
                         dp[a][b][1] = sideA == Side.ATTACK ? 1.0 : 0.0;
                     } else {
-                        // Planted spike favours attackers on elimination trade/time pressure
+                        // All of Team A eliminated while Team B has >= 1 player alive.
                         dp[a][b][0] = 0.0;
-                        dp[a][b][1] = sideA == Side.ATTACK ? 0.20 : 0.80;
+                        // If A is ATTACK, dead attackers still win when defenders fail to defuse in time.
+                        // If A is DEFENSE, all defenders are dead post-plant -> attackers win with probability 1.0.
+                        dp[a][b][1] = sideA == Side.ATTACK ? (1.0 - POST_PLANT_DEFUSE_SUCCESS_PROB) : 0.0;
                     }
                     continue;
                 }
 
                 // Solve planted=1 first (no transition back to planted=0).
-                double pKillAPlanted = clamp01(
-                    sideA == Side.ATTACK
-                        ? pKillA + PLANTED_TIME_PRESSURE_BONUS * (1.0 - pKillA)
-                        : pKillA * (1.0 - PLANTED_TIME_PRESSURE_BONUS * 0.5)
-                );
-                double pKillBPlanted = 1.0 - pKillAPlanted;
                 dp[a][b][1] = pKillAPlanted * dp[a][b - 1][1] + pKillBPlanted * dp[a - 1][b][1];
 
-                // Unplanted state: chance objective gets planted before next duel.
-                double plantProb = a > b
+                // Unplanted state: chance objective gets planted before next duel (symmetric by attacker advantage).
+                int attAlive = sideA == Side.ATTACK ? a : b;
+                int defAlive = sideA == Side.ATTACK ? b : a;
+                double plantProb = attAlive > defAlive
                     ? BASE_PLANT_PROB_PER_DUEL_ATT_FAVOUR
                     : BASE_PLANT_PROB_PER_DUEL_ATT_FAVOUR * 0.5;
-                if (sideA == Side.DEFENSE) {
-                    plantProb = b > a
-                        ? BASE_PLANT_PROB_PER_DUEL_ATT_FAVOUR
-                        : BASE_PLANT_PROB_PER_DUEL_ATT_FAVOUR * 0.5;
-                }
                 double nextUnplanted = pKillA * dp[a][b - 1][0] + (1.0 - pKillA) * dp[a - 1][b][0];
                 dp[a][b][0] = (1.0 - plantProb) * nextUnplanted + plantProb * dp[a][b][1];
             }

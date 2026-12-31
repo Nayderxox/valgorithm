@@ -42,5 +42,13 @@ class EconomyDpOptimiserTest {
         assertTrue(fullHorizon.computeMicros() < 25_000L,
             "Full 12-round DP exceeded 25ms: " + fullHorizon.computeMicros() + "us");
         assertTrue(fullHorizon.actionEvs().containsKey(fullHorizon.bestAction()));
+        // Expected value MUST be a bounded match win probability in [0, 1] even when far ahead
+        assertTrue(fullHorizon.expectedValue() >= 0.0 && fullHorizon.expectedValue() <= 1.0);
+
+        EconomyDpOptimiser.EconomyRecommendation bigLead = optimiser.recommend(
+            6000, 0, 11, 2, 11, Side.ATTACK, 0.5
+        );
+        assertTrue(bigLead.expectedValue() >= 0.0 && bigLead.expectedValue() <= 1.0,
+            "DP match win prob must remain <= 1.0, got " + bigLead.expectedValue());
     }
 }

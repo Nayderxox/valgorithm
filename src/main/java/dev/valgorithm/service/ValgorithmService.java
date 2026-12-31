@@ -93,9 +93,21 @@ public class ValgorithmService {
             5, 5, false, skillDiffLogit, Side.DEFENSE, 0.50, 0.50, tiltLogitPenaltyA
         );
         double pOt = matchMarkov.overtimeWinProbability(pAttack, pDefense);
-        double pMatch = matchMarkov.matchWinProbability(
-            format, scoreA, scoreB, pAttack, pDefense, sideA == Side.ATTACK
+        boolean startsOnAttack = matchMarkov.inferStartsOnAttack(
+            format, scoreA, scoreB, sideA == Side.ATTACK
         );
+        double pMatch;
+        if (matchMarkov.isMatchOver(format, scoreA, scoreB)) {
+            pMatch = matchMarkov.matchWinProbability(format, scoreA, scoreB, pAttack, pDefense, startsOnAttack);
+        } else {
+            double pWinRoundMatch = matchMarkov.matchWinProbability(
+                format, scoreA + 1, scoreB, pAttack, pDefense, startsOnAttack
+            );
+            double pLoseRoundMatch = matchMarkov.matchWinProbability(
+                format, scoreA, scoreB + 1, pAttack, pDefense, startsOnAttack
+            );
+            pMatch = pRound * pWinRoundMatch + (1.0 - pRound) * pLoseRoundMatch;
+        }
         double fairOdds = pMatch <= 1e-6 ? 999.0 : 1.0 / pMatch;
         return new LivePricingResult(pRound, pMatch, fairOdds, pOt);
     }
@@ -128,7 +140,7 @@ public class ValgorithmService {
         long seed,
         double startingBankroll
     ) {
-        List<MatchRecord> matches = repository.findMatchesForPlayer(handle);
+        List<MatchRecord> matches = repository.findMatchesForPlayer(handle, game);
         if (matches.isEmpty()) {
             matches = SyntheticMatchGenerator.generate(
                 handle, game, 160, seed, 0.22, DEFAULT_ANCHOR.minusSeconds(160 * 2700L)
@@ -180,7 +192,7 @@ public class ValgorithmService {
 
     private IngestResult persistAndRate(String handle, GameTitle game, List<MatchRecord> matches) {
         int saved = repository.saveMatches(matches);
-        List<MatchRecord> chronological = repository.findMatchesForPlayer(handle);
+        List<MatchRecord> chronological = repository.findMatchesForPlayer(handle, game);
         List<RatingSnapshotRecord> snapshots = computeSnapshots(handle, chronological);
         repository.saveRatingSnapshots(snapshots);
         return new IngestResult(handle, game.name(), saved, snapshots.size());

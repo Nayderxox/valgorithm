@@ -1,11 +1,12 @@
--- V1: Core relational schema (SQLite & PostgreSQL compatible column types)
+-- V1: Core relational schema (SQLite default; see db/migration-postgres/V1__init_schema.sql for PostgreSQL)
 
 CREATE TABLE players (
     player_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    handle TEXT NOT NULL UNIQUE,
+    handle TEXT NOT NULL,
     game TEXT NOT NULL,
     region TEXT NOT NULL DEFAULT 'EU',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    UNIQUE (handle, game)
 );
 
 CREATE TABLE matches (
