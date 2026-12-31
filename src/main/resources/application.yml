@@ -3,7 +3,7 @@ spring:
     name: valgorithm
   datasource:
     url: jdbc:sqlite:./data/valgorithm.db
-    driver-class-name: org.sqlite.Driver
+    driver-class-name: org.sqlite.JDBC
     hikari:
       maximum-pool-size: 1
       connection-init-sql: PRAGMA foreign_keys = ON;
