@@ -1,19 +1,36 @@
 package dev.valgorithm.engine.pricing;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Proper scoring rules and calibration metrics: Brier score, Brier Skill Score,
- * Log-Loss, and 10-bin Expected Calibration Error (ECE).
+ * Log-Loss, 10-bin Expected Calibration Error (ECE), and per-bin reliability curve points.
  */
 public final class CalibrationMetrics {
+
+    public record ReliabilityBin(
+        double binCenter,
+        double avgPredicted,
+        double empiricalRate,
+        int count
+    ) {
+    }
 
     public record CalibrationReport(
         double brierScore,
         double brierSkillScore,
         double logLoss,
-        double ece10Bin
+        double ece10Bin,
+        List<ReliabilityBin> reliabilityBins
     ) {
+        public CalibrationReport {
+            reliabilityBins = reliabilityBins == null ? List.of() : List.copyOf(reliabilityBins);
+        }
+
+        public CalibrationReport(double brierScore, double brierSkillScore, double logLoss, double ece10Bin) {
+            this(brierScore, brierSkillScore, logLoss, ece10Bin, List.of());
+        }
     }
 
     private CalibrationMetrics() {
@@ -52,15 +69,19 @@ public final class CalibrationMetrics {
         double bss = climatologyBrier <= 1e-12 ? 0.0 : 1.0 - (brier / climatologyBrier);
 
         double ece = 0.0;
+        List<ReliabilityBin> bins = new ArrayList<>(10);
         for (int b = 0; b < 10; b++) {
+            double center = (b + 0.5) / 10.0;
             if (binCount[b] == 0) {
+                bins.add(new ReliabilityBin(center, center, 0.0, 0));
                 continue;
             }
             double avgProb = binProbSum[b] / binCount[b];
             double avgOut = binOutSum[b] / binCount[b];
             ece += ((double) binCount[b] / n) * Math.abs(avgProb - avgOut);
+            bins.add(new ReliabilityBin(center, avgProb, avgOut, binCount[b]));
         }
 
-        return new CalibrationReport(brier, bss, logLossSum / n, ece);
+        return new CalibrationReport(brier, bss, logLossSum / n, ece, bins);
     }
 }

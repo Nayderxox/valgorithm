@@ -51,4 +51,35 @@ class EconomyDpOptimiserTest {
         assertTrue(bigLead.expectedValue() >= 0.0 && bigLead.expectedValue() <= 1.0,
             "DP match win prob must remain <= 1.0, got " + bigLead.expectedValue());
     }
+
+    @Test
+    void nashEconomySolverFindsLowExploitabilityMixedEquilibrium() {
+        NashEconomySolver solver = new NashEconomySolver();
+        // Warmup then measure
+        solver.solve(3000, 1, 4000, 0, 4, Side.ATTACK, 0.0);
+        NashEconomySolver.NashRecommendation eq = solver.solve(3000, 1, 4000, 0, 6, Side.ATTACK, 0.0);
+
+        assertTrue(eq.equilibriumWinRate() > 0.0 && eq.equilibriumWinRate() < 1.0);
+        assertTrue(eq.exploitabilityGap() < 0.02,
+            "Nash exploitability gap too high: " + eq.exploitabilityGap());
+        double sumA = eq.teamAMixedStrategy().values().stream().mapToDouble(Double::doubleValue).sum();
+        double sumB = eq.teamBMixedStrategy().values().stream().mapToDouble(Double::doubleValue).sum();
+        assertEquals(1.0, sumA, 0.01);
+        assertEquals(1.0, sumB, 0.01);
+
+        // Final round of half with 4500 credits -> FULL_BUY dominates
+        NashEconomySolver.NashRecommendation lastRound = solver.solve(4500, 0, 4500, 0, 1, Side.ATTACK, 0.0);
+        assertEquals(EconomyAction.FULL_BUY, lastRound.primaryAction());
+
+        // Verify Nash policy plugs cleanly into EconomyDpOptimiser
+        EconomyDpOptimiser nashBackedDp = new EconomyDpOptimiser(
+            new dev.valgorithm.engine.markov.RoundMarkovEngine(),
+            new dev.valgorithm.engine.markov.MatchMarkovEngine(),
+            solver.asOpponentPolicy(3000, 1, 4000, 0, Side.ATTACK, 0.0)
+        );
+        EconomyDpOptimiser.EconomyRecommendation rec = nashBackedDp.recommend(
+            3000, 1, 6, 5, 4, Side.ATTACK, 0.0
+        );
+        assertTrue(rec.expectedValue() > 0.0 && rec.expectedValue() < 1.0);
+    }
 }

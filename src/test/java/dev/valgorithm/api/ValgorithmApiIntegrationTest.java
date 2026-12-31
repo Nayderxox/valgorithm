@@ -114,10 +114,31 @@ class ValgorithmApiIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.bestAction").exists());
 
+        String nashBody = objectMapper.writeValueAsString(Map.of(
+            "creditsA", 3000,
+            "lossTierA", 1,
+            "creditsB", 4000,
+            "lossTierB", 0,
+            "remainingRoundsInHalf", 4,
+            "sideA", "ATTACK",
+            "skillDiffLogit", 0.0
+        ));
+        mockMvc.perform(post("/api/v1/economy/nash")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(nashBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.primaryAction").exists())
+            .andExpect(jsonPath("$.teamAMixedStrategy").isMap());
+
         mockMvc.perform(get("/api/v1/tilt/analysis").param("handle", "E2EVal"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.buckets", hasSize(5)))
             .andExpect(jsonPath("$.coefficients.converged", is(true)));
+
+        mockMvc.perform(get("/api/v1/tilt/hawkes").param("handle", "E2EVal"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.hawkesCoefficients.converged", is(true)))
+            .andExpect(jsonPath("$.mapPriors").isArray());
 
         String backtestBody = objectMapper.writeValueAsString(Map.of(
             "handle", "E2EVal",
@@ -129,7 +150,13 @@ class ValgorithmApiIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(backtestBody))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$", hasSize(3)));
+            .andExpect(jsonPath("$", hasSize(4)))
+            .andExpect(jsonPath("$[0].calibration.reliabilityBins", hasSize(10)));
+
+        // Bundled real 392-match sample loader
+        mockMvc.perform(post("/api/v1/ingest/samples"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(2)));
 
         // CSV ingestion endpoint using fixture
         String r6Csv = Files.readString(Path.of("src", "test", "resources", "fixtures", "r6_sample.csv"));

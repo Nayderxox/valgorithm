@@ -57,6 +57,17 @@ public final class ApiDtos {
     ) {
     }
 
+    public record NashEconomyRequest(
+        @Min(0) @Max(9000) int creditsA,
+        @Min(0) @Max(2) int lossTierA,
+        @Min(0) @Max(9000) int creditsB,
+        @Min(0) @Max(2) int lossTierB,
+        @Min(1) @Max(6) int remainingRoundsInHalf,
+        @NotNull Side sideA,
+        @DecimalMin("-3.0") @DecimalMax("3.0") double skillDiffLogit
+    ) {
+    }
+
     public record BacktestRequest(
         @NotBlank String handle,
         @NotNull GameTitle game,

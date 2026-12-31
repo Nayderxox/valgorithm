@@ -7,24 +7,32 @@ import dev.valgorithm.domain.MatchResult;
 import dev.valgorithm.engine.markov.MatchMarkovEngine;
 import dev.valgorithm.engine.rating.EloRatingEngine;
 import dev.valgorithm.engine.rating.Glicko2RatingEngine;
+import dev.valgorithm.engine.tilt.HawkesTiltModel;
 import dev.valgorithm.engine.tilt.LogisticRegressionIrls;
 import dev.valgorithm.engine.tilt.TiltFeatureExtractor;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
 
 /**
  * Strictly chronological walk-forward backtester comparing:
- * {@code RAW_ELO}, {@code GLICKO2_MARKOV_TILT}, and {@code MARKET_IMPLIED}.
+ * {@code RAW_ELO}, {@code GLICKO2_MARKOV_TILT}, {@code GLICKO2_HAWKES_TILT},
+ * and {@code MARKET_IMPLIED}.
  *
  * <p>Guarantees zero lookahead: predictions for match {@code t} only depend on state
- * updated strictly from matches {@code 0 .. t-1}.
+ * updated strictly from matches {@code 0 .. t-1}. Reports Brier, BSS, Log-Loss, 10-bin ECE,
+ * reliability bins, ROI, per-bet Sharpe ratio, max drawdown, and equity curve.
  */
 public final class WalkForwardBacktester {
 
     public enum Strategy {
         RAW_ELO,
         GLICKO2_MARKOV_TILT,
+        GLICKO2_HAWKES_TILT,
         MARKET_IMPLIED
     }
 
@@ -49,10 +57,14 @@ public final class WalkForwardBacktester {
         double startingBankroll,
         double endingBankroll,
         double roi,
+        double sharpeRatio,
+        double maxDrawdown,
+        List<Double> equityCurve,
         List<Double> predictions,
         List<BetRecord> bets
     ) {
         public BacktestResult {
+            equityCurve = equityCurve == null ? List.of() : List.copyOf(equityCurve);
             predictions = predictions == null ? List.of() : List.copyOf(predictions);
             bets = bets == null ? List.of() : List.copyOf(bets);
         }
@@ -64,6 +76,7 @@ public final class WalkForwardBacktester {
     private final SimulatedOddsModel oddsModel;
     private final KellySizer kellySizer;
     private final LogisticRegressionIrls tiltIrls;
+    private final HawkesTiltModel hawkesModel;
 
     public WalkForwardBacktester(
         EloRatingEngine eloEngine,
@@ -78,6 +91,7 @@ public final class WalkForwardBacktester {
         this.oddsModel = oddsModel;
         this.kellySizer = kellySizer;
         this.tiltIrls = new LogisticRegressionIrls(2.0, 50, 1e-6);
+        this.hawkesModel = new HawkesTiltModel(3.0, 8.0, 2.0);
     }
 
     public WalkForwardBacktester() {
@@ -101,15 +115,30 @@ public final class WalkForwardBacktester {
         double prevElo = 1500.0;
         Glicko2RatingEngine.RatingState glicko = new Glicko2RatingEngine.RatingState(1500.0, 200.0, 0.06);
         int priorLossStreak = 0;
+        double hawkesState = 0.0;
+        Instant lastMatchTime = null;
+        double decaySeconds = HawkesTiltModel.DEFAULT_DECAY_HOURS * 3600.0;
+
         double rollingKdSum = 0.0;
         int rollingKdCount = 0;
         double emaWinRate = 0.5;
+        int totalDecided = 0;
+        int totalWins = 0;
+        Map<String, int[]> mapCounts = new HashMap<>();
+
         List<TiltFeatureExtractor.MatchFeature> pastFeatures = new ArrayList<>();
+        List<HawkesTiltModel.HawkesFeature> pastHawkes = new ArrayList<>();
 
         double bankroll = startingBankroll;
+        double peakBankroll = startingBankroll;
+        double maxDrawdown = 0.0;
+        List<Double> equityCurve = new ArrayList<>();
+        equityCurve.add(startingBankroll);
+
         List<Double> preds = new ArrayList<>();
         List<Integer> outcomes = new ArrayList<>();
         List<BetRecord> bets = new ArrayList<>();
+        List<Double> betReturns = new ArrayList<>();
 
         for (MatchRecord match : chronologicalMatches) {
             MatchResult res = match.stats().result();
@@ -118,40 +147,57 @@ public final class WalkForwardBacktester {
             }
             int won = res == MatchResult.WIN ? 1 : 0;
 
+            Instant current = match.playedAt();
+            if (lastMatchTime != null && current != null) {
+                double dtSec = Math.max(0.0, Duration.between(lastMatchTime, current).toSeconds());
+                hawkesState *= Math.exp(-dtSec / decaySeconds);
+            }
+
             double rawEloProb = eloEngine.expectedScore(elo, 1500.0);
             double laggedEloProb = eloEngine.expectedScore(prevElo, 1500.0);
             double glickoBase = glickoEngine.expectedScore(glicko, 1500.0, 120.0);
+            MatchMarkovEngine.Format format = resolveFormat(match);
 
-            // Causal online IRLS tilt estimation strictly from prior matches 0 .. t-1.
-            double causalStreakLogitWeight = 0.0;
-            if (pastFeatures.size() >= 20) {
+            // Causal streak IRLS (only matches 0 .. t-1)
+            double causalStreakWeight = 0.0;
+            if (strategy == Strategy.GLICKO2_MARKOV_TILT && pastFeatures.size() >= 20) {
                 LogisticRegressionIrls.Coefficients coef = tiltIrls.fit(pastFeatures);
                 if (coef.converged()) {
-                    // Half-normal prior: tilt cannot magically boost win odds; clamp to [-0.45, 0.0].
                     double shrink = Math.min(1.0, pastFeatures.size() / 60.0);
-                    causalStreakLogitWeight = shrink * Math.max(-0.45, Math.min(0.0, coef.streakWeight()));
+                    causalStreakWeight = shrink * Math.max(-0.45, Math.min(0.0, coef.streakWeight()));
                 }
             }
 
-            // Properly invert Glicko-2 match win probability -> per-round win probability for actual format,
-            // then apply the causal tilt adjustment cleanly in match-calibrated log-odds space.
-            MatchMarkovEngine.Format format = resolveFormat(match);
-            double baseRoundProb = matchMarkov.invertMatchProbToRoundProb(format, glickoBase);
-            double tiltMatchLogit = logit(glickoBase) + causalStreakLogitWeight * Math.min(4, priorLossStreak);
-            double tiltTargetMatch = sigmoid(tiltMatchLogit);
-            double tiltRoundProb = clampProb(
-                priorLossStreak == 0
-                    ? baseRoundProb
-                    : matchMarkov.invertMatchProbToRoundProb(format, tiltTargetMatch)
-            );
-            double glickoMarkovProb = matchMarkov.matchWinProbability(
-                format, 0, 0, tiltRoundProb, tiltRoundProb, true
-            );
+            double glickoMarkovProb = glickoBase;
+            if (strategy == Strategy.GLICKO2_MARKOV_TILT) {
+                double tiltMatchLogit = logit(glickoBase) + causalStreakWeight * Math.min(4, priorLossStreak);
+                double tiltTargetMatch = sigmoid(tiltMatchLogit);
+                double roundProb = clampProb(matchMarkov.invertMatchProbToRoundProb(format, tiltTargetMatch));
+                glickoMarkovProb = matchMarkov.matchWinProbability(format, 0, 0, roundProb, roundProb, true);
+            }
+
+            // Causal Hawkes + Empirical-Bayes map shrinkage (only matches 0 .. t-1)
+            double glickoHawkesProb = glickoBase;
+            if (strategy == Strategy.GLICKO2_HAWKES_TILT) {
+                double tiltShift = 0.0;
+                if (pastHawkes.size() >= 24) {
+                    HawkesTiltModel.HawkesCoefficients hCoef = hawkesModel.fitHawkesIrls(pastHawkes);
+                    if (hCoef.converged()) {
+                        double shrink = Math.min(1.0, pastHawkes.size() / 60.0);
+                        tiltShift = shrink * hCoef.tiltLogitAdjustment(priorLossStreak, hawkesState);
+                    }
+                }
+                double mapShift = causalMapLogitShift(match.mapName(), mapCounts, totalDecided, totalWins);
+                double targetMatch = sigmoid(logit(glickoBase) + tiltShift + mapShift);
+                double roundProb = clampProb(matchMarkov.invertMatchProbToRoundProb(format, targetMatch));
+                glickoHawkesProb = matchMarkov.matchWinProbability(format, 0, 0, roundProb, roundProb, true);
+            }
 
             SimulatedOddsModel.MarketQuote quote = oddsModel.quote(glickoBase, laggedEloProb, rng);
             double pred = switch (strategy) {
                 case RAW_ELO -> rawEloProb;
                 case GLICKO2_MARKOV_TILT -> glickoMarkovProb;
+                case GLICKO2_HAWKES_TILT -> glickoHawkesProb;
                 case MARKET_IMPLIED -> quote.fairProb();
             };
 
@@ -160,9 +206,22 @@ public final class WalkForwardBacktester {
 
             KellySizer.KellyDecision decision = kellySizer.size(pred, quote.decimalOdds());
             if (decision.shouldBet() && strategy != Strategy.MARKET_IMPLIED) {
+                double before = bankroll;
                 double stake = bankroll * decision.stakeFraction();
                 double pnl = won == 1 ? stake * (quote.decimalOdds() - 1.0) : -stake;
                 bankroll += pnl;
+                if (before > 1e-9) {
+                    betReturns.add(pnl / before);
+                }
+                if (bankroll > peakBankroll) {
+                    peakBankroll = bankroll;
+                }
+                if (peakBankroll > 1e-9) {
+                    double dd = (peakBankroll - bankroll) / peakBankroll;
+                    if (dd > maxDrawdown) {
+                        maxDrawdown = dd;
+                    }
+                }
                 bets.add(new BetRecord(
                     match.matchId(),
                     pred,
@@ -174,15 +233,16 @@ public final class WalkForwardBacktester {
                     bankroll
                 ));
             }
+            equityCurve.add(bankroll);
 
             // Strictly causal state update AFTER prediction & wagering at time t
             double baselineKd = rollingKdCount == 0 ? 1.0 : rollingKdSum / rollingKdCount;
+            double skillProxy = (emaWinRate - 0.5) * 2.0;
             pastFeatures.add(new TiltFeatureExtractor.MatchFeature(
-                match.matchId(),
-                (emaWinRate - 0.5) * 2.0,
-                priorLossStreak,
-                baselineKd - 1.0,
-                won
+                match.matchId(), skillProxy, priorLossStreak, baselineKd - 1.0, won
+            ));
+            pastHawkes.add(new HawkesTiltModel.HawkesFeature(
+                match.matchId(), skillProxy, priorLossStreak, hawkesState, baselineKd - 1.0, won
             ));
 
             prevElo = elo;
@@ -194,22 +254,78 @@ public final class WalkForwardBacktester {
                 glicko,
                 List.of(new Glicko2RatingEngine.OpponentResult(1500.0, 120.0, won))
             );
-            priorLossStreak = won == 1 ? 0 : priorLossStreak + 1;
+            if (won == 1) {
+                priorLossStreak = 0;
+                hawkesState *= 0.35;
+            } else {
+                priorLossStreak++;
+                hawkesState += 1.0;
+            }
+            lastMatchTime = current;
             if (match.stats().kdRatio() != null) {
                 rollingKdSum += match.stats().kdRatio();
                 rollingKdCount++;
             }
             emaWinRate = 0.85 * emaWinRate + 0.15 * won;
+            totalDecided++;
+            totalWins += won;
+            String mapKey = (match.mapName() == null || match.mapName().isBlank()) ? "UNKNOWN" : match.mapName();
+            int[] mc = mapCounts.computeIfAbsent(mapKey, k -> new int[2]);
+            mc[0]++;
+            mc[1] += won;
         }
 
         CalibrationMetrics.CalibrationReport cal = preds.isEmpty()
             ? new CalibrationMetrics.CalibrationReport(0.0, 0.0, 0.0, 0.0)
             : CalibrationMetrics.evaluate(preds, outcomes);
         double roi = startingBankroll <= 0.0 ? 0.0 : (bankroll - startingBankroll) / startingBankroll;
+        double sharpe = computeSharpe(betReturns);
 
         return new BacktestResult(
-            strategy, seed, preds.size(), bets.size(), cal, startingBankroll, bankroll, roi, preds, bets
+            strategy, seed, preds.size(), bets.size(), cal, startingBankroll, bankroll, roi,
+            sharpe, maxDrawdown, equityCurve, preds, bets
         );
+    }
+
+    private static double causalMapLogitShift(
+        String mapName,
+        Map<String, int[]> mapCounts,
+        int totalDecided,
+        int totalWins
+    ) {
+        if (totalDecided < 15 || mapName == null || mapName.isBlank()) {
+            return 0.0;
+        }
+        int[] c = mapCounts.get(mapName);
+        if (c == null || c[0] < 3) {
+            return 0.0;
+        }
+        double globalRate = (double) totalWins / totalDecided;
+        double kappa = HawkesTiltModel.DEFAULT_MAP_SHRINKAGE_KAPPA;
+        double shrunkMapRate = (c[1] + kappa * globalRate) / (c[0] + kappa);
+        double shift = logit(shrunkMapRate) - logit(globalRate);
+        return Math.max(-0.35, Math.min(0.35, 0.40 * shift));
+    }
+
+    private static double computeSharpe(List<Double> returns) {
+        if (returns.size() < 2) {
+            return 0.0;
+        }
+        double sum = 0.0;
+        for (double r : returns) {
+            sum += r;
+        }
+        double mean = sum / returns.size();
+        double varSum = 0.0;
+        for (double r : returns) {
+            double d = r - mean;
+            varSum += d * d;
+        }
+        double std = Math.sqrt(varSum / (returns.size() - 1));
+        if (std <= 1e-12) {
+            return 0.0;
+        }
+        return (mean / std) * Math.sqrt(returns.size());
     }
 
     private static MatchMarkovEngine.Format resolveFormat(MatchRecord match) {

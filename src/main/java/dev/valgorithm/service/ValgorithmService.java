@@ -6,20 +6,26 @@ import dev.valgorithm.domain.MatchResult;
 import dev.valgorithm.domain.RatingSnapshotRecord;
 import dev.valgorithm.domain.Side;
 import dev.valgorithm.engine.economy.EconomyDpOptimiser;
+import dev.valgorithm.engine.economy.NashEconomySolver;
 import dev.valgorithm.engine.markov.MatchMarkovEngine;
 import dev.valgorithm.engine.markov.RoundMarkovEngine;
 import dev.valgorithm.engine.pricing.WalkForwardBacktester;
 import dev.valgorithm.engine.rating.EloRatingEngine;
 import dev.valgorithm.engine.rating.Glicko2RatingEngine;
+import dev.valgorithm.engine.tilt.HawkesTiltModel;
 import dev.valgorithm.engine.tilt.TiltAnalysisEngine;
 import dev.valgorithm.ingestion.R6TrackerCsvParser;
 import dev.valgorithm.ingestion.SyntheticMatchGenerator;
 import dev.valgorithm.ingestion.ValorantTrackerCsvParser;
 import dev.valgorithm.persistence.ValgorithmRepository;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -44,7 +50,9 @@ public class ValgorithmService {
     private final RoundMarkovEngine roundMarkov = new RoundMarkovEngine();
     private final MatchMarkovEngine matchMarkov = new MatchMarkovEngine();
     private final TiltAnalysisEngine tiltEngine = new TiltAnalysisEngine();
+    private final HawkesTiltModel hawkesTiltModel = new HawkesTiltModel();
     private final EconomyDpOptimiser economyOptimiser = new EconomyDpOptimiser();
+    private final NashEconomySolver nashSolver = new NashEconomySolver();
     private final WalkForwardBacktester backtester = new WalkForwardBacktester();
 
     public ValgorithmService(ValgorithmRepository repository) {
@@ -126,12 +134,51 @@ public class ValgorithmService {
         );
     }
 
+    public NashEconomySolver.NashRecommendation solveNashEconomy(
+        int creditsA,
+        int lossTierA,
+        int creditsB,
+        int lossTierB,
+        int remainingRoundsInHalf,
+        Side sideA,
+        double skillDiffLogit
+    ) {
+        return nashSolver.solve(
+            creditsA, lossTierA, creditsB, lossTierB, remainingRoundsInHalf, sideA, skillDiffLogit
+        );
+    }
+
     public TiltAnalysisEngine.TiltReport analyseTilt(String handle) {
         List<MatchRecord> matches = repository.findMatchesForPlayer(handle);
         if (matches.isEmpty()) {
             throw new IllegalArgumentException("No matches found for player: " + handle);
         }
         return tiltEngine.analyse(matches);
+    }
+
+    public HawkesTiltModel.HawkesTiltReport analyseHawkesTilt(String handle) {
+        List<MatchRecord> matches = repository.findMatchesForPlayer(handle);
+        if (matches.isEmpty()) {
+            throw new IllegalArgumentException("No matches found for player: " + handle);
+        }
+        return hawkesTiltModel.analyseFull(matches);
+    }
+
+    public List<IngestResult> ingestBundledRealSamples() {
+        String r6Csv = readClasspathResource("samples/r6_ranked_267.csv");
+        String valCsv = readClasspathResource("samples/valorant_swiftplay_125.csv");
+        IngestResult r6 = ingestCsv("RealR6History", GameTitle.R6_SIEGE, r6Csv);
+        IngestResult val = ingestCsv("RealValHistory", GameTitle.VALORANT, valCsv);
+        return List.of(r6, val);
+    }
+
+    private static String readClasspathResource(String path) {
+        ClassPathResource res = new ClassPathResource(path);
+        try (InputStream in = res.getInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to load bundled sample dataset: " + path, ex);
+        }
     }
 
     public List<WalkForwardBacktester.BacktestResult> runBacktest(

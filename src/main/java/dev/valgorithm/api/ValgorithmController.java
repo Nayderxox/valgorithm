@@ -2,7 +2,9 @@ package dev.valgorithm.api;
 
 import dev.valgorithm.domain.RatingSnapshotRecord;
 import dev.valgorithm.engine.economy.EconomyDpOptimiser;
+import dev.valgorithm.engine.economy.NashEconomySolver;
 import dev.valgorithm.engine.pricing.WalkForwardBacktester;
+import dev.valgorithm.engine.tilt.HawkesTiltModel;
 import dev.valgorithm.engine.tilt.TiltAnalysisEngine;
 import dev.valgorithm.service.ValgorithmService;
 import jakarta.validation.Valid;
@@ -46,6 +48,11 @@ public class ValgorithmController {
         return service.ingestSeed(req.handle(), req.game(), req.matchCount(), req.seed(), req.tiltPenalty());
     }
 
+    @PostMapping("/ingest/samples")
+    public List<ValgorithmService.IngestResult> ingestSamples() {
+        return service.ingestBundledRealSamples();
+    }
+
     @GetMapping("/players/{handle}/ratings")
     public List<RatingSnapshotRecord> ratings(@PathVariable String handle) {
         return service.getRatings(handle);
@@ -83,9 +90,29 @@ public class ValgorithmController {
         );
     }
 
+    @PostMapping("/economy/nash")
+    public NashEconomySolver.NashRecommendation solveNashEconomy(
+        @Valid @RequestBody ApiDtos.NashEconomyRequest req
+    ) {
+        return service.solveNashEconomy(
+            req.creditsA(),
+            req.lossTierA(),
+            req.creditsB(),
+            req.lossTierB(),
+            req.remainingRoundsInHalf(),
+            req.sideA(),
+            req.skillDiffLogit()
+        );
+    }
+
     @GetMapping("/tilt/analysis")
     public TiltAnalysisEngine.TiltReport tiltAnalysis(@RequestParam String handle) {
         return service.analyseTilt(handle);
+    }
+
+    @GetMapping("/tilt/hawkes")
+    public HawkesTiltModel.HawkesTiltReport hawkesTiltAnalysis(@RequestParam String handle) {
+        return service.analyseHawkesTilt(handle);
     }
 
     @PostMapping("/backtest/run")
