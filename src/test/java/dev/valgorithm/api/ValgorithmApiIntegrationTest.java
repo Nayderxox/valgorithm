@@ -1,0 +1,142 @@
+package dev.valgorithm.api;
+
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.is;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class ValgorithmApiIntegrationTest {
+
+    @TempDir
+    static Path tempDir;
+
+    @DynamicPropertySource
+    static void sqliteProps(DynamicPropertyRegistry registry) {
+        String url = "jdbc:sqlite:" + tempDir.resolve("e2e-valgorithm.db").toAbsolutePath();
+        registry.add("spring.datasource.url", () -> url);
+        registry.add("valgorithm.seed", () -> "false");
+    }
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    void fullApiLifecycleAndRfc7807ErrorHandling() throws Exception {
+        mockMvc.perform(get("/api/v1/health"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status", is("UP")));
+
+        String seedBody = objectMapper.writeValueAsString(Map.of(
+            "handle", "E2EVal",
+            "game", "VALORANT",
+            "matchCount", 80,
+            "seed", 20261231L,
+            "tiltPenalty", 0.25
+        ));
+        mockMvc.perform(post("/api/v1/ingest/seed")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(seedBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ingestedMatches", is(80)))
+            .andExpect(jsonPath("$.ratingSnapshotsSaved", is(160)));
+
+        mockMvc.perform(get("/api/v1/players/E2EVal/ratings"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(160)));
+
+        String priceBody = objectMapper.writeValueAsString(new ApiDtos.LivePricingRequest(
+            dev.valgorithm.engine.markov.MatchMarkovEngine.Format.VALORANT_COMP,
+            6, 5, 5, 4, false,
+            dev.valgorithm.domain.Side.ATTACK,
+            0.2, 0.5, 0.5, 0.0
+        ));
+        mockMvc.perform(post("/api/v1/pricing/live")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(priceBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.matchWinProb", greaterThan(0.0)))
+            .andExpect(jsonPath("$.fairDecimalOdds", greaterThan(1.0)));
+
+        String econBody = objectMapper.writeValueAsString(Map.of(
+            "credits", 3200,
+            "lossTier", 1,
+            "scoreA", 6,
+            "scoreB", 6,
+            "remainingRoundsInHalf", 1,
+            "sideA", "ATTACK",
+            "skillDiffLogit", 0.0
+        ));
+        mockMvc.perform(post("/api/v1/economy/recommend")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(econBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.bestAction").exists());
+
+        mockMvc.perform(get("/api/v1/tilt/analysis").param("handle", "E2EVal"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.buckets", hasSize(5)))
+            .andExpect(jsonPath("$.coefficients.converged", is(true)));
+
+        String backtestBody = objectMapper.writeValueAsString(Map.of(
+            "handle", "E2EVal",
+            "game", "VALORANT",
+            "seed", 99L,
+            "startingBankroll", 1000.0
+        ));
+        mockMvc.perform(post("/api/v1/backtest/run")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(backtestBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$", hasSize(3)));
+
+        // CSV ingestion endpoint using fixture
+        String r6Csv = Files.readString(Path.of("src", "test", "resources", "fixtures", "r6_sample.csv"));
+        String csvBody = objectMapper.writeValueAsString(Map.of(
+            "handle", "E2ER6",
+            "game", "R6_SIEGE",
+            "csvContent", r6Csv
+        ));
+        mockMvc.perform(post("/api/v1/ingest/csv")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(csvBody))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ingestedMatches", is(8)));
+
+        // RFC 7807 ProblemDetail for validation error
+        mockMvc.perform(post("/api/v1/ingest/seed")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"handle\":\"\",\"game\":\"VALORANT\",\"matchCount\":1,\"seed\":1,\"tiltPenalty\":0.1}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.title", is("Invalid Request")))
+            .andExpect(jsonPath("$.fieldErrors").isArray());
+
+        // RFC 7807 ProblemDetail for missing player
+        mockMvc.perform(get("/api/v1/tilt/analysis").param("handle", "GhostPlayer"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.title", is("Not Found")));
+    }
+}
